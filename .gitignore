@@ -1,0 +1,17 @@
+*.pem
+*.key
+.env
+.env.*
+*secret*
+*credentials*
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+loki-data/
+prometheus-data/
+grafana-data/
+data/
+*.log
+.DS_Store
+*.swp
