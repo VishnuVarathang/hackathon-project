@@ -1,0 +1,26 @@
+prometheus:
+  url: "http://10.0.2.232:9090"
+  timeout_seconds: 10
+
+pushgateway:
+  url: "http://10.0.2.232:9091"
+  job: "ttf_predictor"
+  timeout_seconds: 10
+
+prediction:
+  lookback_hours: 6          # Increase to 24-72 once you have longer history
+  step_seconds: 60
+  min_points: 10
+  smooth_window: 3           # Rolling median window to dampen brief spikes
+  min_slope_pct_per_hour: 0.01
+
+metrics:
+  disk:
+    query: '100 * (1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|rpc_pipefs|ramfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs|rpc_pipefs|ramfs"}))'
+    threshold_percent: 90
+  memory:
+    query: '100 * (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))'
+    threshold_percent: 90
+  cpu:
+    query: '100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)'
+    threshold_percent: 90
