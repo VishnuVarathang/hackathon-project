@@ -1,0 +1,22 @@
+prometheus:
+  url: "http://10.0.2.232:9090"
+  timeout_seconds: 10
+
+loki:
+  url: "http://10.0.2.232:3100"
+  timeout_seconds: 10
+  lookback_minutes: 30
+  max_log_lines: 80
+  host_label: "host"
+  instance_map:
+    "10.0.2.21:9100": "ip-10-0-2-21.ap-south-1.compute.internal"
+    "10.0.2.208:9100": "ip-10-0-2-208.ap-south-1.compute.internal"
+  extra_matchers:
+    job: "systemd-journal"
+  error_regex: "error|fail|crit|oom|kill|disk full|filesystem full|no space|warn"
+
+gemini:
+  model: "gemini-3.5-flash-lite"
+
+output:
+  reports_dir: "reports"

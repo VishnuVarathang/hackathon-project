@@ -16,3 +16,9 @@ data/
 .DS_Store
 *.swp
 *.pyc
+
+# Module 3
+module3-rca/.venv/
+module3-rca/reports/
+module3-rca/__pycache__/
+.env
