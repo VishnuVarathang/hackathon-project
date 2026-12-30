@@ -63,9 +63,19 @@ def compute_ttf(
     min_points: int,
     min_slope: float,
     smooth_window: int,
+    breach_window_hours: float = 0.5,
+    min_r2_for_breach: float = 0.0,
 ) -> dict:
     if not raw_values:
-        return {"status": STATUS_INSUFFICIENT, "current": math.nan, "slope": 0.0, "r2": 0.0, "ttf_hours": -1.0, "points": 0}
+        return {
+            "status": STATUS_INSUFFICIENT,
+            "current": math.nan,
+            "slope": 0.0,
+            "r2": 0.0,
+            "ttf_hours": -1.0,
+            "breach_imminent": 0,
+            "points": 0,
+        }
 
     df = pd.DataFrame(raw_values, columns=["ts", "val"])
     df["ts"] = pd.to_numeric(df["ts"], errors="coerce")
@@ -74,7 +84,15 @@ def compute_ttf(
 
     if len(df) < min_points:
         current = float(df["val"].iloc[-1]) if len(df) else math.nan
-        return {"status": STATUS_INSUFFICIENT, "current": current, "slope": 0.0, "r2": 0.0, "ttf_hours": -1.0, "points": len(df)}
+        return {
+            "status": STATUS_INSUFFICIENT,
+            "current": current,
+            "slope": 0.0,
+            "r2": 0.0,
+            "ttf_hours": -1.0,
+            "breach_imminent": 0,
+            "points": len(df),
+        }
 
     if smooth_window > 1:
         df["smooth"] = df["val"].rolling(window=smooth_window, min_periods=1).median()
@@ -87,25 +105,51 @@ def compute_ttf(
     current = float(df["val"].iloc[-1])
 
     if np.ptp(t_hours) <= 0:
-        return {"status": STATUS_INSUFFICIENT, "current": current, "slope": 0.0, "r2": 0.0, "ttf_hours": -1.0, "points": len(df)}
+        return {
+            "status": STATUS_INSUFFICIENT,
+            "current": current,
+            "slope": 0.0,
+            "r2": 0.0,
+            "ttf_hours": -1.0,
+            "breach_imminent": 0,
+            "points": len(df),
+        }
 
     if current >= threshold:
-        return {"status": STATUS_EXCEEDED, "current": current, "slope": 0.0, "r2": 1.0, "ttf_hours": 0.0, "points": len(df)}
+        return {
+            "status": STATUS_EXCEEDED,
+            "current": current,
+            "slope": 0.0,
+            "r2": 1.0,
+            "ttf_hours": 0.0,
+            "breach_imminent": 1,
+            "points": len(df),
+        }
 
     res = stats.linregress(t_hours, y)
     slope = 0.0 if math.isnan(res.slope) else float(res.slope)
     r2 = 0.0 if math.isnan(res.rvalue) else float(res.rvalue ** 2)
 
     if slope <= min_slope:
-        return {"status": STATUS_STABLE, "current": current, "slope": slope, "r2": r2, "ttf_hours": -1.0, "points": len(df)}
+        return {
+            "status": STATUS_STABLE,
+            "current": current,
+            "slope": slope,
+            "r2": r2,
+            "ttf_hours": -1.0,
+            "breach_imminent": 0,
+            "points": len(df),
+        }
 
-    ttf_hours = (threshold - current) / slope
+    ttf_hours = float((threshold - current) / slope)
+    breach_imminent = 1 if (ttf_hours <= breach_window_hours and r2 >= min_r2_for_breach) else 0
     return {
         "status": STATUS_TRENDING,
         "current": current,
         "slope": slope,
         "r2": r2,
-        "ttf_hours": float(ttf_hours),
+        "ttf_hours": ttf_hours,
+        "breach_imminent": breach_imminent,
         "points": len(df),
     }
 
@@ -125,7 +169,9 @@ def build_registry() -> tuple[CollectorRegistry, dict[str, Gauge]]:
         "r2": Gauge("ttf_fit_r_squared", "Coefficient of determination (R^2) of the linear trend fit", lbls, registry=registry),
         "ttf_hours": Gauge("ttf_predicted_hours", "Predicted hours until threshold (-1 if not rising toward threshold)", lbls, registry=registry),
         "status": Gauge("ttf_prediction_status", "0=stable_or_decreasing, 1=trending, 2=exceeded, 3=insufficient_data", lbls, registry=registry),
+        "breach_imminent": Gauge("ttf_breach_imminent", "1 if exceeded or predicted to breach within breach_window_minutes, else 0", lbls, registry=registry),
         "threshold": Gauge("ttf_threshold_percent", "Configured exhaustion threshold percentage", lbls, registry=registry),
+        "breach_window_min": Gauge("ttf_breach_window_minutes", "Configured breach prediction window in minutes", [], registry=registry),
         "last_run": Gauge("ttf_last_run_timestamp_seconds", "Unix timestamp of last predictor run", [], registry=registry),
     }
     return registry, gauges
@@ -145,6 +191,9 @@ def main() -> int:
     min_points = int(cfg["prediction"]["min_points"])
     min_slope = float(cfg["prediction"]["min_slope_pct_per_hour"])
     smooth_window = int(cfg["prediction"].get("smooth_window", 3))
+    breach_window_minutes = float(cfg["prediction"].get("breach_window_minutes", 30))
+    breach_window_hours = breach_window_minutes / 60.0
+    min_r2_for_breach = float(cfg["prediction"].get("min_r2_for_breach", 0.0))
 
     registry, gauges = build_registry()
     status_names = {
@@ -169,19 +218,29 @@ def main() -> int:
             labels = series.get("metric", {})
             instance = labels.get("instance", "unknown")
             target = make_target_label(resource_name, labels)
-            result = compute_ttf(series.get("values", []), threshold, min_points, min_slope, smooth_window)
+            result = compute_ttf(
+                series.get("values", []),
+                threshold,
+                min_points,
+                min_slope,
+                smooth_window,
+                breach_window_hours=breach_window_hours,
+                min_r2_for_breach=min_r2_for_breach,
+            )
             total_series += 1
+            ttf_str = f"{result['ttf_hours']:.1f}h" if result["ttf_hours"] >= 0 else "N/A"
 
             log.info(
-                "%s | %s | %s | current=%.2f%% | slope=%+.4f%%/h | R2=%.3f | ttf=%sh | status=%s (n=%d)",
+                "%s | %s | %s | current=%.2f%% | slope=%+.4f%%/h | R2=%.3f | ttf=%s | status=%s | breach=%s (n=%d)",
                 resource_name,
                 instance,
                 target,
                 result["current"],
                 result["slope"],
                 result["r2"],
-                f"{result['ttf_hours']:.1f}" if result["ttf_hours"] >= 0 else "N/A",
+                ttf_str,
                 status_names[result["status"]],
+                "YES" if result["breach_imminent"] else "NO",
                 result["points"],
             )
 
@@ -191,12 +250,14 @@ def main() -> int:
             gauges["r2"].labels(instance, resource_name, target).set(result["r2"])
             gauges["ttf_hours"].labels(instance, resource_name, target).set(result["ttf_hours"])
             gauges["status"].labels(instance, resource_name, target).set(result["status"])
+            gauges["breach_imminent"].labels(instance, resource_name, target).set(result["breach_imminent"])
             gauges["threshold"].labels(instance, resource_name, target).set(threshold)
 
     if total_series == 0:
         log.error("No metric series were processed; skipping Pushgateway push.")
         return 1
 
+    gauges["breach_window_min"].set(breach_window_minutes)
     gauges["last_run"].set_to_current_time()
 
     if args.dry_run:

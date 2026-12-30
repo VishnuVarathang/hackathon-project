@@ -13,6 +13,8 @@ prediction:
   min_points: 10
   smooth_window: 3           # Rolling median window to dampen brief spikes
   min_slope_pct_per_hour: 0.01
+  breach_window_minutes: 30  # Flowchart target: flag breaches predicted within 30 mins
+  min_r2_for_breach: 0.0     # Raise (e.g., 0.5) later if noisy spikes cause false alerts
 
 metrics:
   disk:
